@@ -104,6 +104,9 @@ const btnStart = document.getElementById("btnStart");
 const btnDelay = document.getElementById("btnDelay");
 const btnPause = document.getElementById("btnPause");
 const btnFlip = document.getElementById("btnFlip");
+const btnBeepRec = document.getElementById("btnBeepRec");
+const btnReplay = document.getElementById("btnReplay");
+const btnSave = document.getElementById("btnSave");
 
 let stream = null;
 let facingMode = "user"; // "user" (전면 거울) | "environment" (후면)
@@ -157,6 +160,7 @@ async function startCamera() {
     btnDelay.disabled = false;
     btnPause.disabled = false;
     btnFlip.disabled = false;
+    btnBeepRec.disabled = false;
     btnStart.textContent = "카메라 재시작";
 
     setStatus(delayEnabled ? `DELAY ${DELAY_SECONDS}s` : "LIVE");
@@ -172,11 +176,29 @@ async function startCamera() {
 }
 
 function renderLoop() {
-  if (!paused && video.readyState >= 2) {
-    const w = canvas.width;
-    const h = canvas.height;
+  const w = canvas.width;
+  const h = canvas.height;
 
-    // 1. 현재 프레임을 오프스크린에 그리기 (전면 카메라는 좌우 반전 거울 모드)
+  // [A] 녹화본 재생(0.5배속 슬로모션 반복) 모드일 때
+  if (isReplaying && beepRecFrames.length > 0) {
+    const now = performance.now();
+    // 0.5배속 = 약 66ms마다 다음 프레임으로 이동 (원래 30fps는 33ms)
+    if (now - lastReplayTick >= 66) {
+      lastReplayTick = now;
+      replayIndex = (replayIndex + 1) % beepRecFrames.length;
+    }
+    const item = beepRecFrames[replayIndex];
+    ctx.putImageData(item.image, 0, 0);
+    if (item.landmarks) {
+      drawPoseOverlay(item.landmarks, w, h);
+    }
+    setStatus(`REPLAY 0.5x (${replayIndex + 1}/${beepRecFrames.length})`);
+    animId = requestAnimationFrame(renderLoop);
+    return;
+  }
+
+  // [B] 일반 실시간 / 3초 지연 거울 / 녹화 모드
+  if (!paused && video.readyState >= 2) {
     offCtx.save();
     if (facingMode === "user") {
       offCtx.translate(w, 0);
@@ -185,7 +207,6 @@ function renderLoop() {
     offCtx.drawImage(video, 0, 0, w, h);
     offCtx.restore();
 
-    // 2. 현재 프레임의 관절 좌표(landmarks) 추출
     let currentLandmarks = null;
     if (poseLandmarker && video.currentTime !== lastVideoTime) {
       lastVideoTime = video.currentTime;
@@ -195,27 +216,40 @@ function renderLoop() {
       }
     }
 
-    // 3. 버퍼에 [영상 + 그때의 관절 좌표]를 함께 저장
     const snapshot = offCtx.getImageData(0, 0, w, h);
     frameBuffer.push({ image: snapshot, landmarks: currentLandmarks });
     if (frameBuffer.length > MAX_BUFFER_FRAMES) {
       frameBuffer.shift();
     }
 
-    // 4. 화면에 출력할 프레임 선택
+    // 비프음 6초 녹화 중이면 프레임 저장
+    if (isBeepRecording) {
+      beepRecFrames.push({ image: snapshot, landmarks: currentLandmarks });
+      const remain = Math.max(0, (beepRecEndTime - performance.now()) / 1000);
+      btnBeepRec.textContent = `녹화 중... ${remain.toFixed(1)}s`;
+      if (performance.now() >= beepRecEndTime) {
+        isBeepRecording = false;
+        playBeep(1400, 180); // 종료 알림음("삡!")
+        btnBeepRec.classList.remove("active");
+        btnBeepRec.textContent = "비프음 + 6초 녹화";
+        btnReplay.disabled = false;
+        btnSave.disabled = false;
+        setStatus(`녹화 완료 (${beepRecFrames.length}F)`);
+      }
+    }
+
     let targetItem;
     if (delayEnabled && frameBuffer.length >= MAX_BUFFER_FRAMES) {
       targetItem = frameBuffer[0];
-      setStatus(`DELAY ${DELAY_SECONDS}s`);
+      if (!isBeepRecording) setStatus(`DELAY ${DELAY_SECONDS}s`);
     } else if (delayEnabled) {
       targetItem = { image: snapshot, landmarks: currentLandmarks };
-      setStatus(`BUFFER ${Math.round((frameBuffer.length / MAX_BUFFER_FRAMES) * 100)}%`);
+      if (!isBeepRecording) setStatus(`BUFFER ${Math.round((frameBuffer.length / MAX_BUFFER_FRAMES) * 100)}%`);
     } else {
       targetItem = { image: snapshot, landmarks: currentLandmarks };
-      setStatus("LIVE");
+      if (!isBeepRecording) setStatus("LIVE");
     }
 
-    // 5. 선택된 프레임의 영상과 그 프레임의 뼈대를 동시에 그리기
     ctx.putImageData(targetItem.image, 0, 0);
     if (targetItem.landmarks) {
       drawPoseOverlay(targetItem.landmarks, w, h);
@@ -245,5 +279,100 @@ btnPause.addEventListener("click", () => {
 btnFlip.addEventListener("click", () => {
   facingMode = facingMode === "user" ? "environment" : "user";
   startCamera();
+});
+// ===== 비프음(1초 전 ~ 5초 후 = 총 6초) 녹화 / 재생 / 저장 =====
+const PRE_BUFFER_FRAMES = 30; // 약 1초 (30fps 기준)
+let isBeepRecording = false;
+let beepRecFrames = [];
+let beepRecEndTime = 0;
+let isReplaying = false;
+let replayIndex = 0;
+let lastReplayTick = 0;
+
+function playBeep(freq = 1000, durationMs = 200) {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return;
+  const audioCtx = new AudioCtx();
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = "sine";
+  osc.frequency.value = freq;
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + durationMs / 1000);
+}
+
+btnBeepRec.addEventListener("click", () => {
+  if (isBeepRecording) return;
+  isReplaying = false;
+  btnReplay.classList.remove("active");
+  btnReplay.textContent = "녹화본 재생";
+
+  // 1. 비프음 직전 1초(최근 30프레임) 미리 가져오기
+  const preFrames = frameBuffer.slice(-PRE_BUFFER_FRAMES);
+  beepRecFrames = [...preFrames];
+
+  // 2. "삐!" 소리 울리고 5초간 추가 녹화 시작
+  playBeep(1000, 220);
+  isBeepRecording = true;
+  beepRecEndTime = performance.now() + 5000;
+  btnBeepRec.classList.add("active");
+  btnReplay.disabled = true;
+  btnSave.disabled = true;
+});
+// 녹화본 0.5x 재생 / 정지 토글
+btnReplay.addEventListener("click", () => {
+  if (beepRecFrames.length === 0) return;
+  isReplaying = !isReplaying;
+  replayIndex = 0;
+  lastReplayTick = performance.now();
+  btnReplay.classList.toggle("active", isReplaying);
+  btnReplay.textContent = isReplaying ? "재생 중지" : "녹화본 재생";
+});
+
+// 녹화본 동영상 파일(.webm)로 저장
+btnSave.addEventListener("click", () => {
+  if (beepRecFrames.length === 0) return;
+  btnSave.disabled = true;
+  btnSave.textContent = "저장 준비 중...";
+
+  const saveCanvas = document.createElement("canvas");
+  saveCanvas.width = canvas.width;
+  saveCanvas.height = canvas.height;
+  const sCtx = saveCanvas.getContext("2d");
+
+  const stream = saveCanvas.captureStream(30);
+  const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
+  const chunks = [];
+
+  recorder.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) chunks.push(e.data);
+  };
+
+  recorder.onstop = () => {
+    const blob = new Blob(chunks, { type: "video/webm" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `rallyme_${Date.now()}.webm`;
+    a.click();
+    URL.revokeObjectURL(url);
+    btnSave.disabled = false;
+    btnSave.textContent = "영상 저장";
+  };
+
+  recorder.start();
+  let idx = 0;
+  const drawNext = () => {
+    if (idx >= beepRecFrames.length) {
+      recorder.stop();
+      return;
+    }
+    sCtx.putImageData(beepRecFrames[idx].image, 0, 0);
+    idx++;
+    setTimeout(drawNext, 33);
+  };
+  drawNext();
 });
 initPoseLandmarker();
