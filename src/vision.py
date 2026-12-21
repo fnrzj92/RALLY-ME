@@ -7,6 +7,10 @@ POSE_CONNECTIONS = [
     (11, 23), (12, 24), (23, 24),                      # 몸통
     (23, 25), (25, 27), (24, 26), (26, 28)             # 골반, 무릎, 발목
 ]
+# 관절 스무딩(EMA) 상태 저장용 (잔떨림 & 급격한 튐 방지)
+_SMOOTH_LANDMARKS = {}
+EMA_ALPHA = 0.45         # 값이 작을수록 부드럽고, 클수록 빠릿함 (0.35~0.55 권장)
+MAX_JUMP_NORM = 0.18     # 한 프레임에 화면의 18% 이상 확 튀면 오인식으로 간주
 
 def draw_landmarks_and_angles(
     frame,
@@ -69,9 +73,10 @@ def draw_landmarks_and_angles(
                 )
 
         # 3. 관절 점 그리기
-        for lm in pose_landmarks:
-            if lm.visibility > 0.5:
-                cv2.circle(canvas, (int(lm.x * w), int(lm.y * h)), 5, (0, 0, 255), -1)
+        # 관절 점 그리기 (얼굴 0~10번 제외, 몸·팔·다리 11~28번만 표시)
+        for lm_idx, lm in enumerate(pose_landmarks):
+            if 11 <= lm_idx <= 28 and lm.visibility > 0.5:
+                cv2.circle(frame, (int(lm.x * w), int(lm.y * h)), 5, (0, 0, 255), -1)
 
         elbow_angle = None
         knee_angle = None
@@ -114,6 +119,28 @@ def draw_landmarks_and_angles(
                     "l_knee": _lm(25), "r_knee": _lm(26),
                 }
             }
+            # 좌표 스무딩(EMA) 적용: 각 관절의 x, y, visibility를 부드럽게 보정
+        smoothed_lms = []
+        for lm_idx, lm in enumerate(pose_landmarks):
+            key = (pose_idx, lm_idx)
+            if lm.visibility > 0.5:
+                if key in _SMOOTH_LANDMARKS:
+                    px, py, pv = _SMOOTH_LANDMARKS[key]
+                    dist = ((lm.x - px) ** 2 + (lm.y - py) ** 2) ** 0.5
+                    if dist > MAX_JUMP_NORM:
+                        # 비정상적으로 멀리 튄 경우 이전 안정 좌표 유지
+                        sx, sy, sv = px, py, pv * 0.9
+                    else:
+                        sx = EMA_ALPHA * lm.x + (1.0 - EMA_ALPHA) * px
+                        sy = EMA_ALPHA * lm.y + (1.0 - EMA_ALPHA) * py
+                        sv = lm.visibility
+                else:
+                    sx, sy, sv = lm.x, lm.y, lm.visibility
+                _SMOOTH_LANDMARKS[key] = (sx, sy, sv)
+                smoothed_lms.append(type("LM", (), {"x": sx, "y": sy, "visibility": sv})())
+            else:
+                smoothed_lms.append(lm)
+        pose_landmarks = smoothed_lms
 
     # 6. 손목 스윙 궤적 그리기
     for i in range(1, len(wrist_trail)):

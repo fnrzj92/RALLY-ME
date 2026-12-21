@@ -420,7 +420,7 @@ class WorkspacePage(QWidget):
         self.combo_goal.setFocusPolicy(Qt.NoFocus)
 
     def _init_pose(self):
-        model_path = "pose_landmarker_lite.task"
+        model_path = "pose_landmarker_full.task"
         try:
             if not os.path.exists(model_path):
                 raise FileNotFoundError(f"{model_path} 파일이 없습니다.")
@@ -429,6 +429,9 @@ class WorkspacePage(QWidget):
                 base_options=base_options,
                 running_mode=vision.RunningMode.VIDEO,
                 num_poses=1,
+                min_pose_detection_confidence=0.6,
+                min_pose_presence_confidence=0.6,
+                min_tracking_confidence=0.6,
             )
             self.landmarker = vision.PoseLandmarker.create_from_options(options)
             self.pose_available = True
