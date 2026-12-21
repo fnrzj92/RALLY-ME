@@ -105,10 +105,29 @@ def draw_landmarks_and_angles(
             def _lm(idx):
                 p = pose_landmarks[idx]
                 return {"x": float(p.x), "y": float(p.y), "v": float(p.visibility)}
+            # 어깨 회전(수평 대비 각도), 골반 회전, 꼬임(X-Factor) 계산
+        l_sh, r_sh = pose_landmarks[11], pose_landmarks[12]
+        l_hip, r_hip = pose_landmarks[23], pose_landmarks[24]
+        shoulder_rot, hip_rot, twist = None, None, None
 
+        if l_sh.visibility > 0.5 and r_sh.visibility > 0.5:
+            dx = r_sh.x - l_sh.x
+            dy = r_sh.y - l_sh.y
+            shoulder_rot = round(abs(np.degrees(np.arctan2(dy, dx))), 1)
+
+        if l_hip.visibility > 0.5 and r_hip.visibility > 0.5:
+            dx = r_hip.x - l_hip.x
+            dy = r_hip.y - l_hip.y
+            hip_rot = round(abs(np.degrees(np.arctan2(dy, dx))), 1)
+
+        if shoulder_rot is not None and hip_rot is not None:
+            twist = round(abs(shoulder_rot - hip_rot), 1)
             current_metrics = {
                 "elbow": round(elbow_angle, 1) if elbow_angle is not None else None,
                 "knee": round(knee_angle, 1) if knee_angle is not None else None,
+                "shoulder_rot": shoulder_rot,
+                "hip_rot": hip_rot,
+                "twist": twist,
                 "hand": track_side,
                 "landmarks": {
                     "nose": _lm(0),
@@ -118,7 +137,9 @@ def draw_landmarks_and_angles(
                     "l_hip": _lm(23), "r_hip": _lm(24),
                     "l_knee": _lm(25), "r_knee": _lm(26),
                 }
+                
             }
+            
             # 좌표 스무딩(EMA) 적용: 각 관절의 x, y, visibility를 부드럽게 보정
         smoothed_lms = []
         for lm_idx, lm in enumerate(pose_landmarks):

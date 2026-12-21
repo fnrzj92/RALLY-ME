@@ -226,6 +226,17 @@ QSlider::handle:horizontal {
     margin: -5px 0;
     border-radius: 8px;
 }
+/* 오른쪽 사이드 수치 패널 */
+QFrame#MetricsPanel {
+    background-color: #141821;
+    border: 1px solid #232A38;
+    border-radius: 16px;
+}
+QFrame#MetricCard {
+    background-color: #1B202C;
+    border: 1px solid #2A3242;
+    border-radius: 12px;
+}
 """
 
 VIEW_MODES = ["OVERLAY", "SKELETON", "RAW"]
@@ -369,6 +380,65 @@ class HomePage(QWidget):
 # ---------------------------------------------------------
 # 2. 워크스페이스 (라이브 / 저장 영상 / 녹화본 리플레이 / 비교)
 # ---------------------------------------------------------
+class MetricsPanel(QFrame):
+    """필요할 때만 켜고 끄는 오른쪽 LIVE 수치 카드 패널"""
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("MetricsPanel")
+        self.setFixedWidth(220)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 16, 14, 16)
+        lay.setSpacing(10)
+
+        title = QLabel("LIVE METRICS")
+        title.setStyleSheet("color: #C8FF00; font-size: 11px; font-weight: 800; letter-spacing: 1.2px;")
+        lay.addWidget(title)
+
+        self.val_shoulder = self._add_card(lay, "어깨 회전", "°")
+        self.val_hip = self._add_card(lay, "골반 회전", "°")
+        self.val_twist = self._add_card(lay, "꼬임 (차이)", "°")
+        self.val_elbow = self._add_card(lay, "팔꿈치 각도", "°")
+        lay.addStretch()
+
+        hint = QLabel("M 키 또는 하단 버튼으로\n숨기거나 펼칠 수 있습니다.")
+        hint.setStyleSheet("color: #6B7280; font-size: 11px;")
+        hint.setAlignment(Qt.AlignCenter)
+        lay.addWidget(hint)
+
+    def _add_card(self, parent_lay, label_text, unit):
+        card = QFrame()
+        card.setObjectName("MetricCard")
+        c_lay = QVBoxLayout(card)
+        c_lay.setContentsMargins(12, 10, 12, 10)
+        c_lay.setSpacing(2)
+
+        lbl = QLabel(label_text)
+        lbl.setStyleSheet("color: #9CA3AF; font-size: 11.5px; font-weight: 700;")
+        val = QLabel("--")
+        val.setStyleSheet("color: #FFFFFF; font-size: 24px; font-weight: 900;")
+        val.setProperty("unit", unit)
+
+        c_lay.addWidget(lbl)
+        c_lay.addWidget(val)
+        parent_lay.addWidget(card)
+        return val
+
+    def update_metrics(self, metrics):
+        if not metrics:
+            for lbl in (self.val_shoulder, self.val_hip, self.val_twist, self.val_elbow):
+                lbl.setText("--")
+            return
+
+        mapping = [
+            (self.val_shoulder, metrics.get("shoulder_rot")),
+            (self.val_hip, metrics.get("hip_rot")),
+            (self.val_twist, metrics.get("twist")),
+            (self.val_elbow, metrics.get("elbow")),
+        ]
+        for lbl, v in mapping:
+            lbl.setText(f"{v:.1f}{lbl.property('unit')}" if v is not None else "--")
+
 class WorkspacePage(QWidget):
     go_home = Signal()
 
@@ -397,6 +467,7 @@ class WorkspacePage(QWidget):
         # 라이브 수동 녹화 & 리플레이 상태
         self.is_recording = False
         self.recorded_clip = []
+        self.recorded_metrics = []
         self.max_record_frames = 450
         self.replay_mode = False
         self.replay_idx = 0.0
@@ -489,7 +560,15 @@ class WorkspacePage(QWidget):
         self.video_label.setObjectName("VideoSurface")
         self.video_label.setAlignment(Qt.AlignCenter)
         self.video_label.setMinimumSize(640, 360)
-        root.addWidget(self.video_label, stretch=1)
+        # [중앙 영상 뷰어 + 오른쪽 LIVE 수치 패널(토글)]
+        center_row = QHBoxLayout()
+        center_row.setSpacing(12)
+        center_row.addWidget(self.video_label, stretch=1)
+
+        self.metrics_panel = MetricsPanel()
+        self.metrics_panel.setVisible(False)  # 최초 실행 시 숨김
+        center_row.addWidget(self.metrics_panel)
+        root.addLayout(center_row, stretch=1)
 
         # [하단 컨트롤 독]
         dock = QFrame()
@@ -534,6 +613,9 @@ class WorkspacePage(QWidget):
         self.btn_hand = QPushButton("LEFT")
         self.btn_hand.clicked.connect(self._toggle_hand)
 
+        self.btn_metrics = QPushButton("수치 패널")
+        self.btn_metrics.clicked.connect(self._toggle_metrics_panel)
+
         # 라이브 전용 버튼
         self.btn_rec = QPushButton("● 녹화")
         self.btn_rec.clicked.connect(self._toggle_record)
@@ -559,6 +641,7 @@ class WorkspacePage(QWidget):
         btn_row.addStretch()
         btn_row.addWidget(self.btn_view)
         btn_row.addWidget(self.btn_hand)
+        btn_row.addWidget(self.btn_metrics)
         btn_row.addWidget(self._make_divider())
         btn_row.addWidget(self.btn_rec)
         btn_row.addWidget(self.btn_replay)
@@ -581,6 +664,7 @@ class WorkspacePage(QWidget):
         self.replay_mode = False
         self.replay_idx = 0.0
         self.recorded_clip.clear()
+        self.recorded_metrics.clear()
         self.frame_buffer.clear()
         self.wrist_trail.clear()
         self.compare.active = False
@@ -661,6 +745,8 @@ class WorkspacePage(QWidget):
             if display is not None:
                 self.last_display_frame = display
                 self._render_pixmap(display)
+            if self.metrics_panel.isVisible() and idx < len(self.recorded_metrics):
+                self.metrics_panel.update_metrics(self.recorded_metrics[idx])
             self._update_fps()
             return
 
@@ -709,10 +795,12 @@ class WorkspacePage(QWidget):
                 ts_ms = self.last_ts_ms + 1
             self.last_ts_ms = ts_ms
             result = self.landmarker.detect_for_video(mp_img, ts_ms)
-            processed, _ = draw_landmarks_and_angles(
+            processed, last_metrics = draw_landmarks_and_angles(
                 frame, result, self.wrist_trail, self.track_side,
                 ref_data=self.ref_data, view_mode=view_mode, show_compare=False
             )
+            if self.metrics_panel.isVisible():
+                self.metrics_panel.update_metrics(last_metrics)
 
         if self.mode == "live":
             self.frame_buffer.append(processed)
@@ -721,6 +809,7 @@ class WorkspacePage(QWidget):
             if self.is_recording:
                 if len(self.recorded_clip) < self.max_record_frames:
                     self.recorded_clip.append(display.copy())
+                    self.recorded_metrics.append(last_metrics)
                     self.lbl_status.setText(f"● REC {len(self.recorded_clip)/30.0:.1f}s")
                 else:
                     # 15초 도달 시 자동 종료 후 리플레이 진입
@@ -784,6 +873,8 @@ class WorkspacePage(QWidget):
             frame = self.recorded_clip[target].copy()
             self.last_display_frame = frame
             self._render_pixmap(frame)
+            if self.metrics_panel.isVisible() and target < len(self.recorded_metrics):
+                self.metrics_panel.update_metrics(self.recorded_metrics[target])
         elif self.mode == "live" and self.compare.active:
             max_len = max(len(self.compare.clip_a), len(self.compare.clip_b))
             if max_len > 0:
@@ -803,6 +894,8 @@ class WorkspacePage(QWidget):
             frame = self.recorded_clip[frame_idx].copy()
             self.last_display_frame = frame
             self._render_pixmap(frame)
+            if self.metrics_panel.isVisible() and frame_idx < len(self.recorded_metrics):
+                self.metrics_panel.update_metrics(self.recorded_metrics[frame_idx])
 
     def _cycle_view(self):
         self.view_idx = (self.view_idx + 1) % len(VIEW_MODES)
@@ -812,7 +905,12 @@ class WorkspacePage(QWidget):
         self.track_side = "RIGHT" if self.track_side == "LEFT" else "LEFT"
         self.wrist_trail.clear()
         self.btn_hand.setText(self.track_side)
-
+    def _toggle_metrics_panel(self):
+        show = not self.metrics_panel.isVisible()
+        self.metrics_panel.setVisible(show)
+        self.btn_metrics.setObjectName("ActiveBtn" if show else "")
+        self.btn_metrics.setText("수치 패널 ON" if show else "수치 패널")
+        self._apply_repolish(self.btn_metrics)
     def _toggle_record(self):
         if self.compare.active:
             self._toggle_compare()
@@ -823,7 +921,7 @@ class WorkspacePage(QWidget):
             self.btn_replay.setText("녹화본 보기")
             self._apply_repolish(self.btn_replay)
             self._set_badge("LIVE MIRROR  •  RECORDING", is_replay=False)
-
+            self.recorded_metrics.clear()
             self.recorded_clip.clear()
             self.is_recording = True
             self.paused = False
@@ -991,6 +1089,8 @@ class RallyMeApp(QMainWindow):
             ws._cycle_view()
         elif key == Qt.Key_H:
             ws._toggle_hand()
+        elif key == Qt.Key_M:
+            ws._toggle_metrics_panel()
         elif key == Qt.Key_X and ws.mode == "live":
             ws._toggle_record()
         elif key == Qt.Key_T and ws.mode == "live":
