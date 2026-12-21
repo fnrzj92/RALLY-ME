@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>RALLY:ME Web</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="top-bar">
+      <div class="brand">RALLY<span>:ME</span></div>
+      <div id="statusBadge" class="status-badge">대기 중</div>
+    </header>
+
+    <main class="viewer">
+      <video id="video" playsinline muted autoplay></video>
+      <canvas id="canvas"></canvas>
+      <div id="overlayMsg" class="overlay-msg">아래 [카메라 시작] 버튼을 눌러주세요</div>
+    </main>
+
+    <footer class="controls">
+      <button id="btnStart" class="btn primary">카메라 시작</button>
+      <button id="btnDelay" class="btn" disabled>3초 지연 ON</button>
+      <button id="btnPause" class="btn" disabled>일시정지</button>
+      <button id="btnFlip" class="btn" disabled>카메라 전환</button>
+    </footer>
+  </div>
+  <!-- MediaPipe Pose (Web) -->
+  <script type="module" src="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs" crossorigin="anonymous"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
