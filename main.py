@@ -5,12 +5,15 @@ from collections import deque
 import mediapipe as mp
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
+import numpy as np
 
 from src.analysis import load_reference, save_reference
 from src.vision import draw_landmarks_and_angles
 from src.shadow import ShadowRally
 from src.compare import SwingCompare
 from src.onething import OneThingGoal
+from src.metrics.motion_data import MotionDataEngine
+from src.metrics.swing_graph import compute_metrics, render_two_panel_graph
 
 VIEW_MODES = ["OVERLAY", "SKELETON", "RAW"]
 
@@ -62,6 +65,14 @@ def main():
     shadow = ShadowRally(min_interval=2.0, max_interval=5.0)
     compare = SwingCompare()
     onething = OneThingGoal()
+    motion = MotionDataEngine(maxlen=450)   # <-- 여기 추가!
+    latest_motion = None
+    show_graph = False          # 최초 실행 시 기존 화면 유지 (G 키 토글)
+    frame_id_counter = 0
+    metrics_buffer = deque(maxlen=buffer_size)   # 3초 버퍼용 시계열 데이터
+    recorded_metrics = []                        # 최대 15초 녹화본용 시계열 데이터
+    slow_metrics = []                            # 현재 슬로모션 재생 중인 클립 데이터
+    prev_live_sample = None
     # 수동 구간 녹화 상태 (X 키 토글)
     is_recording = False
     recorded_clip = []
@@ -85,6 +96,8 @@ def main():
     print("         [V] 보기 모드(OVERLAY/SKELETON/RAW) | [C] 비교 토글 | [S] 기준 저장 | [H] 손 전환 | [ESC] 종료")
 
     try:
+        WINDOW_NAME = "RALLY:ME v1.2 - Mirror & Ghost"
+        cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
         while True:
             view_mode = VIEW_MODES[view_idx]
 
@@ -137,6 +150,16 @@ def main():
                     frame, result, wrist_trail, track_side,
                     ref_data=ref_data, view_mode=view_mode, show_compare=show_compare
                 )
+                now_t = time.monotonic()
+                frame_id_counter += 1
+                lms = last_metrics.get("landmarks") if last_metrics else None
+                fh, fw = frame.shape[:2]
+                curr_sample = compute_metrics(
+                    frame_id_counter, now_t, track_side, lms, fw, fh, prev_sample=prev_live_sample
+                )
+                prev_live_sample = curr_sample
+                metrics_buffer.append(curr_sample)
+                latest_motion = motion.update(last_metrics, track_side)
 
                 if use_video_file:
                     frame_buffer.append(processed_frame)
@@ -159,7 +182,7 @@ def main():
             state_text = "PAUSED" if paused else (f"REPLAY {slow_speed}x" if slow_speed < 1.0 else "1.0x")
             comp_text = "COMP:ON" if (show_compare and ref_data) else "COMP:OFF"
 # 수동 녹화 중일 때 프레임 쌓기
-            if is_recording:
+            if is_recording and not paused and not compare.active:
                 if len(recorded_clip) < max_record_frames:
                     recorded_clip.append(display_frame.copy())
                 else:
@@ -177,11 +200,75 @@ def main():
                 clip_tag = "REC PLAY" if len(recorded_clip) > 0 and len(slow_clip) == len(recorded_clip) else "3s CLIP"
                 info_text = f"[{clip_tag}] {int(slow_idx) + 1}/{len(slow_clip)} F"
                 cv2.putText(
-                    display_frame, info_text, (15, 115),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2
-                )
+               display_frame,
+               f"SPEED(est): {spd_txt} | SH_TILT: {sh_txt}",
+               (15, 145),
+               cv2.FONT_HERSHEY_SIMPLEX, 0.58, (180, 255, 100), 2
+                )    
             
             shadow.update_and_draw(display_frame)
+            shadow.update_and_draw(display_frame)
+            if latest_motion:
+                spd = latest_motion["wrist_speed_pct"]
+                sh_t = latest_motion["sh_tilt"]
+                spd_txt = f"{spd:.0f}%" if spd is not None else "--"
+                sh_txt = f"{sh_t:+.1f} deg" if sh_t is not None else "--"
+                cv2.putText(
+                    display_frame,
+                    f"SPEED(est): {spd_txt} | SH_TILT: {sh_txt}",
+                    (15, display_frame.shape[0] - 20),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.58, (180, 255, 100), 2
+                )
+            if is_recording:
+                rec_sec = len(recorded_clip) / 30.0
+                cv2.circle(display_frame, (display_frame.shape[1] - 130, 35), 8, (0, 0, 255), -1)
+                cv2.putText(
+                    display_frame, f"REC {rec_sec:.1f}s", (display_frame.shape[1] - 115, 42),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2
+                )
+
+            if show_graph and not compare.active:
+                try:
+                    # 현재 열려 있는 창의 실제 가로·세로 크기 읽기 (반응형)
+                    _, _, win_w, win_h = cv2.getWindowImageRect(WINDOW_NAME)
+                    if win_w < 320 or win_h < 240:
+                        # 초기 창 생성 직후 값이 비정상일 때 기본값(원본 영상 크기) 사용
+                        win_h, win_w = display_frame.shape[:2]
+
+                    # 창 높이에 비례해 그래프 높이 자동 조절 (최소 110px ~ 최대 220px, 비율 약 22%)
+                    graph_h = max(110, min(220, int(win_h * 0.22)))
+                    vid_h = max(120, win_h - graph_h)
+
+                    if slow_clip and slow_metrics:
+                        g_img = render_two_panel_graph(
+                            slow_metrics, int(slow_idx), win_w, height=graph_h, is_clip=True
+                        )
+                    elif metrics_buffer:
+                        c_idx = len(metrics_buffer) - 1   # 버퍼의 모든 프레임(최근 3초 전체)을 그래프로 표시!
+                        g_img = render_two_panel_graph(
+                            list(metrics_buffer), c_idx, win_w, height=graph_h, is_clip=False
+                        )
+                    else:
+                        g_img = None
+
+                    if g_img is not None:
+                        # 영상 비율이 찌그러지지 않게 letterbox(여백) 유지하며 창 폭에 맞추기
+                        vh, vw = display_frame.shape[:2]
+                        scale = min(win_w / vw, vid_h / vh)
+                        nw, nh = int(vw * scale), int(vh * scale)
+                        resized_vid = cv2.resize(display_frame, (nw, nh))
+
+                        vid_canvas = np.zeros((vid_h, win_w, 3), dtype=np.uint8)
+                        x_off = (win_w - nw) // 2
+                        y_off = (vid_h - nh) // 2
+                        vid_canvas[y_off:y_off + nh, x_off:x_off + nw] = resized_vid
+
+                        display_frame = np.vstack((vid_canvas, g_img))
+                except Exception as e:
+                    print(f"⚠️ 그래프 렌더링 오류 (영상은 계속 재생): {e}")
+
+            cv2.imshow(WINDOW_NAME, display_frame)
+            cv2.imshow("RALLY:ME v1.2 - Mirror & Ghost", display_frame)
             if is_recording:
                 rec_sec = len(recorded_clip) / 30.0
                 cv2.circle(display_frame, (display_frame.shape[1] - 130, 35), 8, (0, 0, 255), -1)
@@ -203,6 +290,7 @@ def main():
                 slow_clip = []
                 slow_idx = 0.0
                 paused = False
+                compare.active = False
             elif key in (ord('v'), ord('V')):  # V: 보기 모드 전환
                 view_idx = (view_idx + 1) % len(VIEW_MODES)
             elif key in (ord('c'), ord('C')):  # C: 비교 모드 토글
@@ -222,12 +310,15 @@ def main():
                 compare.save_clip_a(list(frame_buffer))
             elif key in (ord('n'), ord('N')):  # N: Clip A vs Clip B 나란히 비교 토글
                 compare.toggle_compare(list(frame_buffer))
-            elif key in (ord('g'), ord('G')):  # G: ONE THING 연습 목표 순환 변경
+            elif key in (ord('g'), ord('G')):  # G: v1.2 2단 그래프 표시/숨김 토글
+                show_graph = not show_graph
+            elif key in (ord('o'), ord('O')):  # O: ONE THING 연습 목표 순환 변경
                 onething.cycle_goal()
             elif key in (ord('x'), ord('X')):  # X: 누른 만큼 수동 구간 기록 시작/종료
                 if not is_recording:
                     is_recording = True
                     recorded_clip = []
+                    recorded_metrics = []   # <-- 이 줄 추가!
                     compare.active = False
                     slow_speed = 1.0
                     print("🔴 수동 녹화 시작 (다시 [X]를 누르면 종료)")

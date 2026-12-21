@@ -96,11 +96,23 @@ def draw_landmarks_and_angles(
                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2
             )
 
-        if pose_idx == 0 and (elbow_angle is not None or knee_angle is not None):
+        if pose_idx == 0:
+            def _lm(idx):
+                p = pose_landmarks[idx]
+                return {"x": float(p.x), "y": float(p.y), "v": float(p.visibility)}
+
             current_metrics = {
                 "elbow": round(elbow_angle, 1) if elbow_angle is not None else None,
                 "knee": round(knee_angle, 1) if knee_angle is not None else None,
-                "hand": track_side
+                "hand": track_side,
+                "landmarks": {
+                    "nose": _lm(0),
+                    "l_sh": _lm(11), "r_sh": _lm(12),
+                    "l_el": _lm(13), "r_el": _lm(14),
+                    "l_wr": _lm(15), "r_wr": _lm(16),
+                    "l_hip": _lm(23), "r_hip": _lm(24),
+                    "l_knee": _lm(25), "r_knee": _lm(26),
+                }
             }
 
     # 6. 손목 스윙 궤적 그리기
